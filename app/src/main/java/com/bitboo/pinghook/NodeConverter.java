@@ -1,0 +1,220 @@
+package com.bitboo.pinghook;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.net.URLEncoder;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+
+/**
+ * 把解密后的链路描述 JSON（{"stream":{...}}）转成：
+ *   - share link（vless:// / anytls:// / ss://）
+ *   - Clash / Mihomo proxy 对象
+ */
+public final class NodeConverter {
+
+    public static class Result {
+        public String proto;
+        public String share;
+        public JSONObject clash;
+    }
+
+    private NodeConverter() {
+    }
+
+    private static final class Addr {
+        String host;
+        int port;
+        String sni;
+        List<String> alpn;
+    }
+
+    private static Addr dialAddr(JSONObject relay) throws Exception {
+        Addr a = new Addr();
+        a.alpn = new ArrayList<>();
+        String sni = relay.optString("sni", "");
+        JSONObject cur = relay;
+        // 剥离 relay 层直到 tcp（带 addr）
+        JSONObject node = relay;
+        int guard = 0;
+        while (!"tcp".equals(node.optString("type", "")) && node.has("inner") && guard++ < 8) {
+            JSONObject inner = node.optJSONObject("inner");
+            if (inner == null) break;
+            node = inner;
+        }
+        String addr = node.optString("addr", "");
+        if (addr.isEmpty()) {
+            // 兜底：从最内层拿
+            JSONObject t = cur;
+            while (t.has("inner") && t.optJSONObject("inner") != null) {
+                t = t.optJSONObject("inner");
+            }
+            addr = t.optString("addr", "");
+        }
+        if (addr.isEmpty()) throw new Exception("no inner addr");
+        int idx = addr.lastIndexOf(':');
+        if (idx < 0) throw new Exception("bad addr " + addr);
+        a.host = addr.substring(0, idx).replace("[", "").replace("]", "").trim();
+        a.port = Integer.parseInt(addr.substring(idx + 1).trim());
+        a.sni = sni;
+        JSONArray alpn = relay.optJSONArray("alpn");
+        if (alpn == null) alpn = node.optJSONArray("alpn");
+        if (alpn != null) {
+            for (int i = 0; i < alpn.length(); i++) a.alpn.add(alpn.optString(i));
+        }
+        return a;
+    }
+
+    private static String enc(Object s) {
+        try {
+            return URLEncoder.encode(String.valueOf(s), "UTF-8").replace("+", "%20");
+        } catch (Exception e) {
+            return String.valueOf(s);
+        }
+    }
+
+    private static Result anytls(JSONObject stream, String name) throws Exception {
+        Addr a = dialAddr(stream.optJSONObject("relay"));
+        String password = stream.optString("password", "");
+        StringBuilder sb = new StringBuilder();
+        sb.append("anytls://").append(enc(password)).append("@").append(a.host).append(":").append(a.port);
+        sb.append("?insecure=1");
+        if (!a.sni.isEmpty()) sb.append("&sni=").append(enc(a.sni));
+        if (!a.alpn.isEmpty()) sb.append("&alpn=").append(enc(join(a.alpn, ",")));
+        sb.append("#").append(enc(name));
+
+        JSONObject c = new JSONObject();
+        c.put("name", name);
+        c.put("type", "anytls");
+        c.put("server", a.host);
+        c.put("port", a.port);
+        c.put("password", password);
+        c.put("udp", true);
+        c.put("client-fingerprint", "chrome");
+        c.put("skip-cert-verify", true);
+        if (!a.sni.isEmpty()) c.put("sni", a.sni);
+        if (!a.alpn.isEmpty()) c.put("alpn", new JSONArray(a.alpn));
+
+        Result r = new Result();
+        r.proto = "anytls";
+        r.share = sb.toString();
+        r.clash = c;
+        return r;
+    }
+
+    private static Result ss(JSONObject stream, String name) throws Exception {
+        String method = stream.optString("method", "");
+        String password = stream.optString("password", "");
+        JSONObject relay = stream.optJSONObject("relay");
+        Addr a = dialAddr(relay);
+
+        JSONObject c = new JSONObject();
+        c.put("name", name);
+        c.put("type", "ss");
+        c.put("server", a.host);
+        c.put("port", a.port);
+        c.put("cipher", method);
+        c.put("password", password);
+        c.put("udp", true);
+
+        String userinfo = Crypto.b64UrlNoPad(method + ":" + password);
+        String query = "";
+        String rtype = relay.optString("type", "");
+        if ("shadow_tls".equals(rtype) || "shadow-tls".equals(rtype) || "stls".equals(rtype)) {
+            String version = relay.optString("mode", "v2").replace("v", "");
+            if (version.isEmpty()) version = "2";
+            String stlsPwd = relay.optString("password", "");
+            String stlsHost = relay.optString("sni", relay.optString("host", ""));
+            c.put("plugin", "shadow-tls");
+            c.put("client-fingerprint", "chrome");
+            JSONObject po = new JSONObject();
+            po.put("host", stlsHost);
+            po.put("password", stlsPwd);
+            po.put("version", Integer.parseInt(version));
+            c.put("plugin-opts", po);
+            query = "?plugin=" + enc("shadow-tls;host=" + stlsHost + ";password=" + stlsPwd + ";version=" + version);
+        }
+        String share = "ss://" + userinfo + "@" + a.host + ":" + a.port + query + "#" + enc(name);
+
+        Result r = new Result();
+        r.proto = "ss";
+        r.share = share;
+        r.clash = c;
+        return r;
+    }
+
+    private static Result vless(JSONObject stream, String name) throws Exception {
+        String uuid = stream.optString("uuid", "");
+        JSONObject relay = stream.optJSONObject("relay");
+        JSONObject xhttp = "xhttp".equals(relay.optString("type", "")) ? relay : new JSONObject();
+        JSONObject tls = xhttp.optJSONObject("inner");
+        if (tls == null) tls = relay;
+        Addr a = dialAddr(tls);
+
+        String path = xhttp.optString("path", "/");
+        String hosthdr = xhttp.optString("host", "");
+        String mode = xhttp.optString("mode", "auto");
+        String psk = xhttp.optString("psk", "");
+        String sni = a.sni.isEmpty() ? hosthdr : a.sni;
+        String alpnStr = a.alpn.isEmpty() ? "h2" : join(a.alpn, ",");
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("vless://").append(uuid).append("@").append(a.host).append(":").append(a.port);
+        sb.append("?type=xhttp&security=tls");
+        sb.append("&sni=").append(enc(sni));
+        sb.append("&alpn=").append(enc(alpnStr));
+        sb.append("&host=").append(enc(hosthdr));
+        sb.append("&path=").append(enc(path));
+        sb.append("&mode=").append(enc(mode));
+        sb.append("&allowInsecure=1");
+        if (!psk.isEmpty()) sb.append("&psk=").append(enc(psk));
+        sb.append("#").append(enc(name));
+
+        JSONObject c = new JSONObject();
+        c.put("name", name);
+        c.put("type", "vless");
+        c.put("server", a.host);
+        c.put("port", a.port);
+        c.put("uuid", uuid);
+        c.put("udp", true);
+        c.put("tls", true);
+        c.put("servername", sni);
+        c.put("skip-cert-verify", true);
+        c.put("network", "xhttp");
+        JSONObject xo = new JSONObject();
+        xo.put("path", path);
+        xo.put("host", hosthdr);
+        xo.put("mode", mode);
+        if (!psk.isEmpty()) xo.put("psk", psk);
+        c.put("xhttp-opts", xo);
+        if (!a.alpn.isEmpty()) c.put("alpn", new JSONArray(a.alpn));
+
+        Result r = new Result();
+        r.proto = "vless";
+        r.share = sb.toString();
+        r.clash = c;
+        return r;
+    }
+
+    public static Result convert(String plain, String name) throws Exception {
+        JSONObject root = new JSONObject(plain);
+        JSONObject stream = root.optJSONObject("stream");
+        if (stream == null) stream = root;
+        String t = stream.optString("type", "");
+        if ("anytls".equals(t)) return anytls(stream, name);
+        if ("ss".equals(t) || "shadowsocks".equals(t)) return ss(stream, name);
+        if ("vless".equals(t)) return vless(stream, name);
+        return null;
+    }
+
+    private static String join(List<String> l, String sep) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < l.size(); i++) {
+            if (i > 0) sb.append(sep);
+            sb.append(l.get(i));
+        }
+        return sb.toString();
+    }
+}

@@ -1,0 +1,48 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew || true
+
+      - name: Build release APK
+        run: |
+          if [ -f gradlew ]; then ./gradlew assembleRelease --no-daemon; else gradle assembleRelease --no-daemon; fi
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: bitboo-ping-hook-apk
+          path: app/build/outputs/apk/release/*.apk
+
+      - name: Create Release
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: BitbooPingHook v1.0.${{ github.run_number }}
+          files: app/build/outputs/apk/release/*.apk
+          generate_release_notes: true
+          body: |
+            自动构建的 BitbooPingHook LSPosed 模块。
+            Hook com.omer.bitboo.MainActivity.bitbooPingTcp(Object[])，抓取节点配置并 AES 解密，导出 Clash / 分享链接。
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
