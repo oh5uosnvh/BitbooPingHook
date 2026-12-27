@@ -4,8 +4,11 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.widget.Button;
 import android.widget.TextView;
 
@@ -19,15 +22,11 @@ import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 
 /**
- * 导出 UI。
+ * 设置/兜底页。
  *
- * 不需要 root：Bitboo 进程里的 hook 把结果写进
- *   /data/data/com.omer.bitboo/shared_prefs/bitboo_pinghook.xml
- * 该文件被创建为 world-readable（MODE_WORLD_READABLE），所以普通 App 直接读 XML 即可。
- * 读不到就回退 /sdcard/Download/bitboo_pinghook.json。
- *
- * 注意：这里不能用 XSharedPreferences —— 它属于 Xposed API，compileOnly，
- * 运行时不在模块 APK 的类路径里。
+ * 主功能在 Bitboo 进程内的悬浮窗（BitbooHook）。这个 Activity 只负责：
+ *   1) 申请「显示在其他应用上层」权限（悬浮窗必须有）
+ *   2) 读 hook 落盘的结果（prefs XML / sdcard），给导出按钮兜底
  */
 public class MainActivity extends Activity {
 
@@ -46,12 +45,28 @@ public class MainActivity extends Activity {
         tvResult = findViewById(R.id.tv_result);
 
         Button btn = findViewById(R.id.btn_export);
-        btn.setOnClickListener(v -> doExport());
+        btn.setOnClickListener(v -> {
+            if (!Settings.canDrawOverlays(this)) {
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + getPackageName())));
+                tvStatus.setText("请先开启「显示在其他应用上层」权限，然后回到 Bitboo 触发一次延迟测试");
+                return;
+            }
+            doExport();
+        });
         btn.setOnLongClickListener(v -> {
             copyToClipboard(tvResult.getText().toString());
             tvStatus.setText("已复制到剪贴板");
             return true;
         });
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (Settings.canDrawOverlays(this)) {
+            tvStatus.setText("悬浮窗权限已开启。\n打开 Bitboo 点一次节点延迟测试，图标上会显示抓到几个节点。");
+        }
     }
 
     private void doExport() {
@@ -64,7 +79,7 @@ public class MainActivity extends Activity {
         if (json == null) {
             tvStatus.setText("读不到 Hook 结果\n"
                     + "→ 确认 LSPosed 已启用本模块并勾选 com.omer.bitboo\n"
-                    + "→ 打开 Bitboo 点一次节点的 Ping\n"
+                    + "→ 打开 Bitboo，点一次节点的「延迟测试/Ping」\n"
                     + "→ 再回来点导出");
             tvResult.setText("");
             return;
@@ -128,7 +143,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 从 Android SharedPreferences XML 里取 <string name="key">value</string> 并反解转义 */
     private static String extractStringXml(String xml, String key) {
         String open = "<string name=\"" + key + "\">";
         int a = xml.indexOf(open);

@@ -20,7 +20,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:paddingTop="8dp"
-            android:text="1. 在 LSPosed 中启用模块并勾选 com.omer.bitboo\n2. 打开 Bitboo，点击节点的 Ping\n3. 回来点下面的按钮导出解密后的配置"
+            android:text="1. 在 LSPosed 中启用模块并勾选 com.omer.bitboo\n2. 允许本模块「显示在其他应用上层」（悬浮窗）\n3. 打开 Bitboo，点节点的延迟测试 / Ping\n4. Bitboo 里会出现悬浮球，点它看解密内容并复制"
             android:textSize="14sp" />
 
         <Button
@@ -28,14 +28,14 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
-            android:text="导出解密配置" />
+            android:text="授权悬浮窗 / 导出解密配置" />
 
         <TextView
             android:id="@+id/tv_status"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:paddingTop="12dp"
-            android:text="等待导出…" />
+            android:text="等待…" />
 
         <TextView
             android:id="@+id/tv_result"
