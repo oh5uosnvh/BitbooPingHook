@@ -16,7 +16,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:paddingTop="8dp"
-        android:text="1. 授予「显示在其他应用上层」\n2. 点下面按钮开启悬浮球\n3. 打开 Bitboo，点节点的延迟测试\n4. 悬浮球数字变成节点数，点它看内容并复制"
+        android:text="1. 点下面按钮，授予「显示在其他应用上层」\n2. LSPosed 里启用模块并勾选 com.omer.bitboo\n3. 打开 Bitboo —— 悬浮球跟着 Bitboo 出现\n4. 点节点延迟测试 → 球上数字变节点数 → 点球看内容并复制"
         android:textSize="14sp" />
 
     <Button
@@ -24,7 +24,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="16dp"
-        android:text="开启悬浮球" />
+        android:text="授予悬浮窗权限" />
 
     <TextView
         android:id="@+id/tv_status"
