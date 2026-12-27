@@ -4,11 +4,11 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Bundle;
 import android.util.TypedValue;
-import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -21,26 +21,29 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 
 /**
- * 读取 hook 落盘的结果并展示：
- *   上半 = 节点区（协议 + 分享链接）
- *   下半 = 明文区（解密后的 JSON）
- *   底部一个「复制当前区域」按钮，复制你点选的那一区。
+ * 读取 hook 落盘的结果并展示 + 一键启动 Bitboo。
  *
- * 结果文件（hook 在 Bitboo 进程写）：
- *   /data/local/tmp/bitboo_pinghook.json      （首选）
- *   /sdcard/Download/bitboo_pinghook.json
- *   /sdcard/bitboo_pinghook.json
+ * 读取顺序：
+ *   1) 直接读（本 app 能读到的路径）
+ *   2) 读不到就 su -c cat（设备有 root，LSPosed 用户都有）
+ *
+ * 界面：节点区（上）/ 明文区（下）/ 底部一个「复制当前区域」按钮。
  */
 public class MainActivity extends Activity {
 
     private static final String[] RESULT_PATHS = {
-            "/data/local/tmp/bitboo_pinghook.json",
             "/sdcard/Download/bitboo_pinghook.json",
-            "/sdcard/bitboo_pinghook.json",
-            "/data/data/com.omer.bitboo/files/bitboo_pinghook.json"
+            "/data/data/com.omer.bitboo/files/bitboo_pinghook.json",
+            "/data/local/tmp/bitboo_pinghook.json"
+    };
+
+    private static final String[] LOG_PATHS = {
+            "/sdcard/Download/bitboo_hook_debug.log",
+            "/data/data/com.omer.bitboo/files/bitboo_hook_debug.log"
     };
 
     private TextView tvStatus;
@@ -56,6 +59,7 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(16);
         root.setPadding(pad, pad, pad, pad);
+        root.setBackgroundColor(Color.parseColor("#FF121212"));
 
         TextView title = new TextView(this);
         title.setText("BitbooPingHook");
@@ -70,7 +74,13 @@ public class MainActivity extends Activity {
         tvStatus.setPadding(0, dp(6), 0, dp(6));
         root.addView(tvStatus);
 
-        root.setBackgroundColor(Color.parseColor("#FF121212"));
+        // 启动 Bitboo 按钮
+        Button launch = new Button(this);
+        launch.setText("启动 Bitboo");
+        launch.setAllCaps(false);
+        launch.setOnClickListener(v -> launchBitboo());
+        root.addView(launch, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(52)));
 
         TextView nodeLabel = new TextView(this);
         nodeLabel.setText("节点区（点一下选中）");
@@ -85,9 +95,8 @@ public class MainActivity extends Activity {
         nodeArea.setTypeface(Typeface.MONOSPACE);
         nodeArea.setTextIsSelectable(true);
         svNode.addView(nodeArea);
-        LinearLayout.LayoutParams lpNode = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(170));
-        root.addView(svNode, lpNode);
+        root.addView(svNode, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(150)));
 
         TextView plainLabel = new TextView(this);
         plainLabel.setText("明文区（点一下选中）");
@@ -131,25 +140,38 @@ public class MainActivity extends Activity {
         load();
     }
 
+    private void launchBitboo() {
+        try {
+            Intent i = getPackageManager().getLaunchIntentForPackage("com.omer.bitboo");
+            if (i == null) {
+                tvStatus.setText("找不到 Bitboo（com.omer.bitboo）");
+                return;
+            }
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Throwable t) {
+            tvStatus.setText("启动失败: " + t);
+        }
+    }
+
     private void load() {
         String json = null;
         String source = null;
         for (String p : RESULT_PATHS) {
-            try {
-                File f = new File(p);
-                if (f.canRead() && f.length() > 0) {
-                    json = new String(readAll(f), StandardCharsets.UTF_8);
-                    source = p;
-                    break;
-                }
-            } catch (Throwable ignored) {
+            json = readFile(p);
+            if (json != null && !json.isEmpty()) {
+                source = p;
+                break;
             }
+            json = null;
         }
         if (json == null) {
+            String log = readLog();
             tvStatus.setText("还没有抓到数据。\n"
                     + "1. LSPosed 启用本模块并勾选 com.omer.bitboo\n"
-                    + "2. 打开 Bitboo，点一次节点的延迟测试/Ping\n"
-                    + "3. 回到这里（会自动刷新）");
+                    + "2. 点上面「启动 Bitboo」，在 Bitboo 里点一次节点的延迟测试\n"
+                    + "3. 返回这里自动刷新\n"
+                    + (log == null ? "\n(无 hook 日志)" : "\n--- hook 日志 ---\n" + tail(log, 900)));
             nodeArea.setText("");
             plainArea.setText("");
             return;
@@ -182,6 +204,44 @@ public class MainActivity extends Activity {
             tvStatus.setText("解析失败: " + t);
             nodeArea.setText(json);
             plainArea.setText("");
+        }
+    }
+
+    private String readLog() {
+        for (String p : LOG_PATHS) {
+            String s = readFile(p);
+            if (s != null && !s.isEmpty()) return s;
+        }
+        return null;
+    }
+
+    private static String tail(String s, int n) {
+        if (s.length() <= n) return s;
+        return s.substring(s.length() - n);
+    }
+
+    /** 先直接读，失败就 su -c cat */
+    private String readFile(String path) {
+        try {
+            File f = new File(path);
+            if (f.canRead() && f.length() > 0) {
+                return new String(readAll(f), StandardCharsets.UTF_8);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", "cat " + path});
+            InputStream in = p.getInputStream();
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int r;
+            while ((r = in.read(buf)) > 0) bos.write(buf, 0, r);
+            in.close();
+            p.waitFor();
+            String s = new String(bos.toByteArray(), StandardCharsets.UTF_8);
+            return s.isEmpty() ? null : s;
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 

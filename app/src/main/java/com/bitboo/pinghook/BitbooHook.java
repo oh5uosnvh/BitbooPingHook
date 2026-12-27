@@ -1,6 +1,7 @@
 package com.bitboo.pinghook;
 
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
 import android.util.Log;
 
 import org.json.JSONArray;
@@ -9,6 +10,8 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.lang.reflect.Method;
+import java.util.HashSet;
+import java.util.Set;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -19,25 +22,31 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 /**
  * LSPosed 入口：只做抓数据 + 落盘。
  *
- * 目标: com.omer.bitboo / com.omer.bitboo.MainActivity / bitbooPingTcp(Object[])
- * 用户操作: 在 Bitboo 里点节点延迟测试 → 本模块把解密结果写文件 →
- *           打开 BitbooPingHook 即可看到并复制。
+ * 目标: com.omer.bitboo
+ * 方法: 任意类里的 bitbooPingTcp(Object[])
+ *       —— 日志显示真实实现在 android.graphics.GradPoosiep（混淆后挪到假包），
+ *          MainActivity 只有 access$900 桥接。所以不能只 hook MainActivity。
  *
- * 落盘路径（写入时都 chmod 644，保证别的 uid 能读）:
- *   1) /data/local/tmp/bitboo_pinghook.json      ← 首选（dir 771，可读）
- *   2) /sdcard/Download/bitboo_pinghook.json     ← 备选（需要 MANAGE_EXTERNAL_STORAGE 才能被读）
- *   3) /data/data/com.omer.bitboo/shared_prefs/bitboo_pinghook.xml  ← 只给 Bitboo 自己用
+ * 找法（三层，任一层成功即 hook）:
+ *   1) 已知类名直接找: com.omer.bitboo.MainActivity / android.graphics.GradPoosiep
+ *   2) DexFile 扫描 APK 里所有类，逐个 loadClass 找 bitbooPingTcp
+ *   3) hook ClassLoader.loadClass，之后加载的类也检查
  *
- * 注意：这里不能用 static final Handler 的初始化，也没用悬浮窗 —— 只有抓和写。
+ * 落盘（全部 chmod 644）:
+ *   /data/data/com.omer.bitboo/files/bitboo_pinghook.json   ← 本进程自己写，一定成功
+ *   /sdcard/Download/bitboo_pinghook.json                   ← 可能被 scoped storage 挡
+ *   /data/local/tmp/bitboo_pinghook.json                    ← 一般只有 shell 能写，失败正常
+ * 应用侧读不到就 su -c cat。
  */
 public class BitbooHook implements IXposedHookLoadPackage {
 
     static final String TAG = "BitbooPingHook";
     static final String TARGET_PKG = "com.omer.bitboo";
-    static final String HOOK_CLASS = "com.omer.bitboo.MainActivity";
-    static final String HOOK_METHOD = "bitbooPingTcp";
+    static final String METHOD = "bitbooPingTcp";
 
     private static volatile Context appCtx;
+    private static volatile ClassLoader appClassLoader;
+    private static final Set<String> hookedClasses = new HashSet<>();
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) throws Throwable {
@@ -45,15 +54,7 @@ public class BitbooHook implements IXposedHookLoadPackage {
 
         dlog("==== handleLoadPackage pkg=" + lpparam.packageName
                 + " proc=" + lpparam.processName
-                + " firstApp=" + lpparam.isFirstApplication);
-
-        Class<?> clazz;
-        try {
-            clazz = XposedHelpers.findClass(HOOK_CLASS, lpparam.classLoader);
-        } catch (Throwable t) {
-            dlog("class not found " + HOOK_CLASS + " : " + t);
-            return;
-        }
+                + " first=" + lpparam.isFirstApplication);
 
         try {
             appCtx = (Context) XposedHelpers.callStaticMethod(
@@ -62,31 +63,138 @@ public class BitbooHook implements IXposedHookLoadPackage {
         } catch (Throwable t) {
             dlog("currentApplication failed " + t);
         }
+        appClassLoader = lpparam.classLoader;
 
-        for (Method m : clazz.getDeclaredMethods()) {
-            if (m.getName().equals(HOOK_METHOD)) dlog("candidate " + m);
+        // 1) 已知类名
+        tryHookByName("com.omer.bitboo.MainActivity");
+        tryHookByName("android.graphics.GradPoosiep");
+
+        // 2) DexFile 全量扫描
+        try {
+            scanDex();
+        } catch (Throwable t) {
+            dlog("scanDex failed " + t);
         }
 
+        // 3) loadClass 兜底（延迟加载的类）
         try {
-            XposedHelpers.findAndHookMethod(clazz, HOOK_METHOD, Object[].class,
+            XposedHelpers.findAndHookMethod(ClassLoader.class, "loadClass", String.class,
                     new XC_MethodHook() {
                         @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
+                        protected void afterHookedMethod(MethodHookParam param) {
                             try {
-                                Object[] args = (Object[]) param.args[0];
-                                int n = harvest(args);
-                                dlog("ping captured=" + n);
-                            } catch (Throwable t) {
-                                dlog("hook err " + Log.getStackTraceString(t));
+                                Object r = param.getResult();
+                                if (!(r instanceof Class)) return;
+                                Class<?> c = (Class<?>) r;
+                                if (c.getClassLoader() != appClassLoader) return;
+                                String cn = c.getName();
+                                if (cn.startsWith("java.") || cn.startsWith("androidx.")
+                                        || cn.startsWith("kotlin.") || cn.startsWith("android.")) {
+                                    return;
+                                }
+                                hookIfHasMethod(c);
+                            } catch (Throwable ignored) {
                             }
                         }
                     });
-            dlog("hooked " + HOOK_CLASS + "." + HOOK_METHOD + "(Object[])");
         } catch (Throwable t) {
-            dlog("hook failed " + Log.getStackTraceString(t));
+            dlog("loadClass hook failed " + t);
         }
     }
 
+    private static void tryHookByName(String className) {
+        try {
+            Class<?> c = XposedHelpers.findClass(className, appClassLoader);
+            dlog("found class " + className);
+            hookIfHasMethod(c);
+        } catch (Throwable t) {
+            dlog("class not found " + className + " : " + t);
+        }
+    }
+
+    private static void hookIfHasMethod(Class<?> c) {
+        if (c == null) return;
+        String cn = c.getName();
+        synchronized (hookedClasses) {
+            if (hookedClasses.contains(cn)) return;
+        }
+        try {
+            for (Method m : c.getDeclaredMethods()) {
+                if (!METHOD.equals(m.getName())) continue;
+                Class<?>[] pt = m.getParameterTypes();
+                if (pt.length != 1) continue;
+                if (!pt[0].isArray() || pt[0].getComponentType() != Object.class) continue;
+
+                synchronized (hookedClasses) {
+                    if (hookedClasses.contains(cn)) return;
+                    hookedClasses.add(cn);
+                }
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        try {
+                            Object[] args = (Object[]) param.args[0];
+                            int n = harvest(args);
+                            dlog("ping captured=" + n + " from " + cn);
+                        } catch (Throwable t) {
+                            dlog("hook err " + Log.getStackTraceString(t));
+                        }
+                    }
+                });
+                dlog("HOOKED " + cn + "." + METHOD + "(Object[])");
+                return;
+            }
+        } catch (Throwable t) {
+            dlog("hookIfHasMethod " + cn + " err " + t);
+        }
+    }
+
+    /** 扫 APK 里的所有类名，找声明了 bitbooPingTcp 的类 */
+    private static void scanDex() {
+        Context ctx = appCtx;
+        if (ctx == null) {
+            dlog("scanDex: appCtx null");
+            return;
+        }
+        ApplicationInfo ai = ctx.getApplicationInfo();
+        String[] apks = {ai.sourceDir, ai.publicSourceDir};
+        for (String apk : apks) {
+            if (apk == null) continue;
+            try {
+                dalvik.system.DexFile df = new dalvik.system.DexFile(new File(apk));
+                java.util.Enumeration<String> en = df.entries();
+                int total = 0, hit = 0;
+                while (en.hasMoreElements()) {
+                    String cn = en.nextElement();
+                    total++;
+                    try {
+                        Class<?> c = Class.forName(cn, false, appClassLoader);
+                        if (hasMethod(c)) {
+                            hit++;
+                            dlog("dex hit " + cn);
+                            hookIfHasMethod(c);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                dlog("scanDex " + apk + " classes=" + total + " hits=" + hit);
+            } catch (Throwable t) {
+                dlog("DexFile " + apk + " failed: " + t);
+            }
+        }
+    }
+
+    private static boolean hasMethod(Class<?> c) {
+        try {
+            for (Method m : c.getDeclaredMethods()) {
+                if (METHOD.equals(m.getName())) return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------ 抓数据
     static int harvest(Object[] args) throws Exception {
         if (args == null) return 0;
         JSONArray nodes = new JSONArray();
@@ -163,14 +271,11 @@ public class BitbooHook implements IXposedHookLoadPackage {
 
     private static void save(String json) {
         byte[] data = json.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-
         String[] paths = {
-                "/data/local/tmp/bitboo_pinghook.json",
+                "/data/data/com.omer.bitboo/files/bitboo_pinghook.json",
                 "/sdcard/Download/bitboo_pinghook.json",
-                "/sdcard/bitboo_pinghook.json",
-                "/data/data/com.omer.bitboo/files/bitboo_pinghook.json"
+                "/data/local/tmp/bitboo_pinghook.json"
         };
-
         for (String p : paths) {
             try {
                 File f = new File(p);
@@ -179,11 +284,12 @@ public class BitbooHook implements IXposedHookLoadPackage {
                 FileOutputStream fos = new FileOutputStream(f);
                 fos.write(data);
                 fos.close();
+                dlog("wrote " + p + " (" + data.length + "B)");
+                // 尝试 chmod 644 让别的 uid 能读（可能失败，应用侧会 su 兜底）
                 try {
                     Runtime.getRuntime().exec(new String[]{"chmod", "644", p}).waitFor();
                 } catch (Throwable ignored) {
                 }
-                dlog("wrote " + p + " (" + data.length + "B)");
             } catch (Throwable e) {
                 dlog("write " + p + " failed: " + e);
             }
@@ -194,8 +300,8 @@ public class BitbooHook implements IXposedHookLoadPackage {
         XposedBridge.log(TAG + ": " + msg);
         String line = System.currentTimeMillis() + " " + msg + "\n";
         String[] paths = {
-                "/data/local/tmp/bitboo_hook_debug.log",
-                "/data/data/com.omer.bitboo/files/bitboo_hook_debug.log"
+                "/data/data/com.omer.bitboo/files/bitboo_hook_debug.log",
+                "/sdcard/Download/bitboo_hook_debug.log"
         };
         for (String p : paths) {
             try {
@@ -205,10 +311,6 @@ public class BitbooHook implements IXposedHookLoadPackage {
                 FileOutputStream fos = new FileOutputStream(f, true);
                 fos.write(line.getBytes("UTF-8"));
                 fos.close();
-                try {
-                    Runtime.getRuntime().exec(new String[]{"chmod", "644", p}).waitFor();
-                } catch (Throwable ignored) {
-                }
             } catch (Throwable ignored) {
             }
         }
