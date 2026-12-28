@@ -11,7 +11,9 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 import android.app.AndroidAppHelper;
@@ -330,11 +332,18 @@ public class BitbooHook implements IXposedHookLoadPackage {
         return c;
     }
 
+    private static final List<String[]> PENDING = new ArrayList<>();
+
     /** 通过显式广播把事件发给模块 App（不依赖文件权限） */
     private static void sendEvent(String type, String payload) {
         try {
             Context ctx = getCtx();
-            if (ctx == null) return;
+            if (ctx == null) {
+                synchronized (PENDING) {
+                    if (PENDING.size() < 60) PENDING.add(new String[]{type, payload});
+                }
+                return;
+            }
             Intent i = new Intent("com.bitboo.pinghook.EVENT");
             i.setClassName("com.bitboo.pinghook", "com.bitboo.pinghook.ResultReceiver");
             i.putExtra("type", type);
@@ -354,6 +363,12 @@ public class BitbooHook implements IXposedHookLoadPackage {
                 if (c != null) {
                     dlog("ctx ready after " + i + " tries");
                     sendEvent("hello", "pkg=" + TARGET_PKG + " proc=" + c.getPackageName());
+                    List<String[]> copy;
+                    synchronized (PENDING) {
+                        copy = new ArrayList<>(PENDING);
+                        PENDING.clear();
+                    }
+                    for (String[] e : copy) sendEvent(e[0], e[1]);
                     return;
                 }
                 try {
