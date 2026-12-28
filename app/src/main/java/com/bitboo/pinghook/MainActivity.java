@@ -69,12 +69,30 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(Color.parseColor("#FF121212"));
         root.setFitsSystemWindows(true);
 
+        // 标题行：左边标题，右边红色垃圾桶（清空全部信息）
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+
         TextView title = new TextView(this);
         title.setText("BitbooPingHook");
         title.setTextSize(22);
         title.setTextColor(Color.WHITE);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        root.addView(title);
+        titleRow.addView(title, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView trash = new TextView(this);
+        trash.setText("\uD83D\uDDD1");
+        trash.setTextSize(20);
+        trash.setTextColor(Color.parseColor("#FFE53935"));
+        trash.setPadding(dp(12), dp(4), dp(4), dp(4));
+        trash.setOnClickListener(v -> clearAll());
+        titleRow.addView(trash, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        root.addView(titleRow);
 
         tvStatus = new TextView(this);
         tvStatus.setTextSize(12);
@@ -197,6 +215,25 @@ public class MainActivity extends Activity {
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("bitboo", text));
         Toast.makeText(this, "已复制" + what, Toast.LENGTH_SHORT).show();
+    }
+
+    /** 顶部红色垃圾桶：清空所有抓到的信息（事件 prefs + 结果文件 + 界面） */
+    private void clearAll() {
+        try {
+            getSharedPreferences(ResultReceiver.PREFS, MODE_PRIVATE).edit().clear().apply();
+        } catch (Throwable ignored) {
+        }
+        for (String p : RESULT_PATHS) {
+            try {
+                File f = new File(p);
+                if (f.exists()) f.delete();
+            } catch (Throwable ignored) {
+            }
+        }
+        nodeArea.setText("");
+        plainArea.setText("");
+        tvStatus.setText("未挂载");
+        Toast.makeText(this, "已清空", Toast.LENGTH_SHORT).show();
     }
 
     // ------------------------------------------------------------------ 数据
