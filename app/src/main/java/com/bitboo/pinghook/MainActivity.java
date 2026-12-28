@@ -8,8 +8,13 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -22,20 +27,26 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 读取 hook 落盘的结果并展示 + 一键启动 Bitboo。
- *
- * 读取顺序：
- *   1) 直接读（本 app 能读到的路径）
- *   2) 读不到就 su -c cat（设备有 root，LSPosed 用户都有）
- *
- * 界面：节点区（上）/ 明文区（下）/ 底部一个「复制当前区域」按钮。
+ * 界面：
+ *   标题
+ *   挂载时间 / 节点数
+ *   节点区   [复制]
+ *   ┌──────────────┐
+ *   │ 节点内容      │
+ *   └──────────────┘
+ *   明文区   [复制]
+ *   ┌──────────────┐
+ *   │ 明文内容      │
+ *   └──────────────┘
+ *   [重置Bitboo] [启动Bitboo]
  */
 public class MainActivity extends Activity {
+
+    private static final String TARGET_PKG = "com.omer.bitboo";
 
     private static final String[] RESULT_PATHS = {
             "/sdcard/Download/bitboo_pinghook.json",
@@ -43,15 +54,9 @@ public class MainActivity extends Activity {
             "/data/local/tmp/bitboo_pinghook.json"
     };
 
-    private static final String[] LOG_PATHS = {
-            "/sdcard/Download/bitboo_hook_debug.log",
-            "/data/data/com.omer.bitboo/files/bitboo_hook_debug.log"
-    };
-
     private TextView tvStatus;
     private TextView nodeArea;
     private TextView plainArea;
-    private int activeArea = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -62,6 +67,7 @@ public class MainActivity extends Activity {
         int pad = dp(16);
         root.setPadding(pad, pad, pad, pad);
         root.setBackgroundColor(Color.parseColor("#FF121212"));
+        root.setFitsSystemWindows(true);
 
         TextView title = new TextView(this);
         title.setText("BitbooPingHook");
@@ -73,65 +79,44 @@ public class MainActivity extends Activity {
         tvStatus = new TextView(this);
         tvStatus.setTextSize(12);
         tvStatus.setTextColor(Color.parseColor("#FFB0B0B0"));
-        tvStatus.setPadding(0, dp(6), 0, dp(6));
+        tvStatus.setPadding(0, dp(6), 0, dp(10));
         root.addView(tvStatus);
 
-        // 启动 Bitboo 按钮
+        // ---- 节点区 ----
+        root.addView(sectionHeader("节点区", () -> copy(nodeArea, "节点区")));
+        nodeArea = makeArea();
+        root.addView(frame(nodeArea), weightParams(1));
+
+        // ---- 明文区 ----
+        root.addView(sectionHeader("明文区", () -> copy(plainArea, "明文区")));
+        plainArea = makeArea();
+        root.addView(frame(plainArea), weightParams(1));
+
+        // ---- 底部按钮 ----
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
+        rowLp.topMargin = dp(12);
+        btns.setLayoutParams(rowLp);
+
+        Button reset = new Button(this);
+        reset.setText("重置Bitboo");
+        reset.setAllCaps(false);
+        reset.setOnClickListener(v -> resetBitboo());
+
         Button launch = new Button(this);
-        launch.setText("启动 Bitboo");
+        launch.setText("启动Bitboo");
         launch.setAllCaps(false);
         launch.setOnClickListener(v -> launchBitboo());
-        root.addView(launch, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(52)));
 
-        TextView nodeLabel = new TextView(this);
-        nodeLabel.setText("节点区（点一下选中）");
-        nodeLabel.setTextColor(Color.parseColor("#FF9BD0FF"));
-        nodeLabel.setTextSize(12);
-        root.addView(nodeLabel);
+        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        half.setMargins(dp(4), 0, dp(4), 0);
+        btns.addView(reset, half);
+        btns.addView(launch, half);
 
-        ScrollView svNode = new ScrollView(this);
-        nodeArea = new TextView(this);
-        nodeArea.setTextColor(Color.parseColor("#FFDDDDDD"));
-        nodeArea.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        nodeArea.setTypeface(Typeface.MONOSPACE);
-        nodeArea.setTextIsSelectable(true);
-        svNode.addView(nodeArea);
-        root.addView(svNode, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(150)));
-
-        TextView plainLabel = new TextView(this);
-        plainLabel.setText("明文区（点一下选中）");
-        plainLabel.setTextColor(Color.parseColor("#FF9BD0FF"));
-        plainLabel.setTextSize(12);
-        root.addView(plainLabel);
-
-        ScrollView svPlain = new ScrollView(this);
-        plainArea = new TextView(this);
-        plainArea.setTextColor(Color.parseColor("#FFDDDDDD"));
-        plainArea.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        plainArea.setTypeface(Typeface.MONOSPACE);
-        plainArea.setTextIsSelectable(true);
-        svPlain.addView(plainArea);
-        root.addView(svPlain, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        nodeArea.setOnClickListener(v -> activeArea = 0);
-        plainArea.setOnClickListener(v -> activeArea = 1);
-
-        Button copyBtn = new Button(this);
-        copyBtn.setText("复制当前区域");
-        copyBtn.setAllCaps(false);
-        copyBtn.setOnClickListener(v -> {
-            String text = activeArea == 0 ? nodeArea.getText().toString()
-                    : plainArea.getText().toString();
-            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("bitboo", text));
-            Toast.makeText(this, activeArea == 0 ? "已复制节点区" : "已复制明文区",
-                    Toast.LENGTH_SHORT).show();
-        });
-        root.addView(copyBtn, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(48)));
+        root.addView(btns);
 
         setContentView(root);
     }
@@ -142,89 +127,120 @@ public class MainActivity extends Activity {
         load();
     }
 
-    private void launchBitboo() {
-        try {
-            Intent i = getPackageManager().getLaunchIntentForPackage("com.omer.bitboo");
-            if (i == null) {
-                tvStatus.setText("找不到 Bitboo（com.omer.bitboo）");
-                return;
-            }
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(i);
-        } catch (Throwable t) {
-            tvStatus.setText("启动失败: " + t);
-        }
+    // ------------------------------------------------------------------ UI 构建
+    private View sectionHeader(String label, Runnable onCopy) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(36));
+        lp.topMargin = dp(4);
+        row.setLayoutParams(lp);
+
+        TextView t = new TextView(this);
+        t.setText(label);
+        t.setTextColor(Color.parseColor("#FF9BD0FF"));
+        t.setTextSize(14);
+        row.addView(t, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button b = new Button(this);
+        b.setText("复制");
+        b.setAllCaps(false);
+        b.setTextSize(12);
+        b.setTextColor(Color.parseColor("#FF9BD0FF"));
+        b.setBackgroundColor(Color.TRANSPARENT);
+        b.setPadding(dp(10), 0, dp(10), 0);
+        b.setOnClickListener(v -> onCopy.run());
+        row.addView(b, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)));
+        return row;
     }
 
+    private TextView makeArea() {
+        TextView tv = new TextView(this);
+        tv.setTextColor(Color.parseColor("#FFDDDDDD"));
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setTextIsSelectable(true);
+        tv.setPadding(dp(2), dp(2), dp(2), dp(2));
+        return tv;
+    }
+
+    private View frame(TextView content) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor("#FF1B1B1B"));
+        bg.setStroke(dp(1), Color.parseColor("#FFE6E6E6"));
+        bg.setCornerRadius(dp(14));
+        box.setBackground(bg);
+        box.setPadding(dp(10), dp(8), dp(10), dp(8));
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(content);
+        box.addView(sv, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT));
+        return box;
+    }
+
+    private LinearLayout.LayoutParams weightParams(float w) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, w);
+        lp.bottomMargin = dp(6);
+        return lp;
+    }
+
+    private void copy(TextView tv, String what) {
+        String text = tv == null ? "" : tv.getText().toString();
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("bitboo", text));
+        Toast.makeText(this, "已复制" + what, Toast.LENGTH_SHORT).show();
+    }
+
+    // ------------------------------------------------------------------ 数据
     private void load() {
         SharedPreferences sp = getSharedPreferences(ResultReceiver.PREFS, MODE_PRIVATE);
         String json = sp.getString("result", null);
-        long helloAt = sp.getLong("helloAt", 0);
         long hookedAt = sp.getLong("hookedAt", 0);
-        long resultAt = sp.getLong("resultAt", 0);
-        String hookedInfo = sp.getString("hookedInfo", "");
-        String log = sp.getString("log", "");
-
-        StringBuilder st = new StringBuilder();
-        st.append("hook加载: ").append(helloAt == 0 ? "未见" : time(helloAt)).append("  ");
-        st.append("hook挂载: ").append(hookedAt == 0 ? "未见" : time(hookedAt));
-        if (hookedAt != 0) st.append(" (").append(hookedInfo).append(")");
-        st.append("\n");
-        if (resultAt != 0) st.append("结果时间: ").append(time(resultAt)).append("\n");
+        long helloAt = sp.getLong("helloAt", 0);
 
         if (json == null) {
-            // 试试文件兜底
             for (String p : RESULT_PATHS) {
-                String s2 = readFileQuick(p);
-                if (s2 != null && !s2.isEmpty()) {
-                    json = s2;
-                    st.append("来自文件: ").append(p).append("\n");
+                String s = readFileQuick(p);
+                if (s != null && !s.isEmpty()) {
+                    json = s;
                     break;
                 }
             }
         }
-        if (json == null) {
-            st.append("还没有抓到数据。\n"
-                    + "1. LSPosed 启用本模块并勾选 com.omer.bitboo（也勾上「系统框架」）\n"
-                    + "2. 点上面「启动 Bitboo」，在 Bitboo 里点一次节点的延迟测试\n"
-                    + "3. 返回这里自动刷新\n");
-            if (log != null && !log.isEmpty()) {
-                st.append("\n--- hook 日志 ---\n").append(tail(log, 1200));
-            } else {
-                st.append("\n(没有收到任何 hook 事件)\n正在尝试 su 读取 hook 日志…");
+
+        int n = 0;
+        if (json != null) {
+            try {
+                JSONArray nodes = new JSONObject(json).optJSONArray("nodes");
+                n = nodes == null ? 0 : nodes.length();
+            } catch (Throwable ignored) {
             }
-            tvStatus.setText(st.toString());
-            nodeArea.setText("");
-            plainArea.setText("");
-            if (log == null || log.isEmpty()) {
-                final String base = st.toString();
-                new Thread(() -> {
-                    String l = readFile("/data/data/com.omer.bitboo/files/bitboo_hook_debug.log");
-                    if (l == null) l = readFile("/sdcard/Download/bitboo_hook_debug.log");
-                    final String fl = l;
-                    runOnUiThread(() -> {
-                        if (fl != null && !fl.isEmpty()) {
-                            tvStatus.setText(base + "\n--- su 读到的 hook 日志 ---\n" + tail(fl, 1200));
-                        } else {
-                            tvStatus.setText(base.replace("正在尝试 su 读取 hook 日志…",
-                                    "(su 也读不到 hook 日志 → 模块没被加载进 Bitboo)"));
-                        }
-                    });
-                }).start();
-            }
-            return;
         }
 
-        try {
-            JSONObject root = new JSONObject(json);
-            JSONArray nodes = root.optJSONArray("nodes");
-            int n = nodes == null ? 0 : nodes.length();
-            st.append("节点数: ").append(n);
-            tvStatus.setText(st.toString());
+        if (hookedAt == 0) {
+            tvStatus.setText(helloAt == 0 ? "未挂载" : "未挂载（hook已加载，等待触发）");
+        } else {
+            tvStatus.setText("挂载时间: " + time(hookedAt) + "    节点数: " + n);
+        }
 
+        if (json == null) {
+            nodeArea.setText("");
+            plainArea.setText("");
+            return;
+        }
+        try {
+            JSONArray nodes = new JSONObject(json).optJSONArray("nodes");
             StringBuilder nsb = new StringBuilder();
             StringBuilder psb = new StringBuilder();
-            for (int i = 0; i < n; i++) {
+            for (int i = 0; i < nodes.length(); i++) {
                 JSONObject o = nodes.getJSONObject(i);
                 nsb.append(o.optString("name")).append(" [")
                         .append(o.optString("proto", "?")).append("]\n");
@@ -237,10 +253,9 @@ public class MainActivity extends Activity {
                 psb.append(o.optString("name")).append("\n")
                         .append(o.optString("plain", "")).append("\n\n");
             }
-            nodeArea.setText(nsb.toString());
-            plainArea.setText(psb.toString());
+            nodeArea.setText(nsb.toString().trim());
+            plainArea.setText(psb.toString().trim());
         } catch (Throwable t) {
-            tvStatus.setText("解析失败: " + t);
             nodeArea.setText(json);
             plainArea.setText("");
         }
@@ -251,7 +266,6 @@ public class MainActivity extends Activity {
         return f.format(new java.util.Date(ms));
     }
 
-    /** 直接读，不调 su（避免主线程卡住） */
     private String readFileQuick(String path) {
         try {
             File f = new File(path);
@@ -263,47 +277,6 @@ public class MainActivity extends Activity {
         return null;
     }
 
-    private String readLog() {
-        for (String p : LOG_PATHS) {
-            String s = readFile(p);
-            if (s != null && !s.isEmpty()) return s;
-        }
-        return null;
-    }
-
-    private static String tail(String s, int n) {
-        if (s.length() <= n) return s;
-        return s.substring(s.length() - n);
-    }
-
-    /** 先直接读，失败就 su -c cat */
-    private String readFile(String path) {
-        try {
-            File f = new File(path);
-            if (f.canRead() && f.length() > 0) {
-                return new String(readAll(f), StandardCharsets.UTF_8);
-            }
-        } catch (Throwable ignored) {
-        }
-        try {
-            Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", "cat " + path});
-            if (!p.waitFor(3, TimeUnit.SECONDS)) {
-                p.destroy();
-                return null;
-            }
-            InputStream in = p.getInputStream();
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            byte[] buf = new byte[8192];
-            int r;
-            while ((r = in.read(buf)) > 0) bos.write(buf, 0, r);
-            in.close();
-            String s = new String(bos.toByteArray(), StandardCharsets.UTF_8);
-            return s.isEmpty() ? null : s;
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
     private static byte[] readAll(File f) throws Exception {
         FileInputStream in = new FileInputStream(f);
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
@@ -312,6 +285,62 @@ public class MainActivity extends Activity {
         while ((r = in.read(buf)) > 0) bos.write(buf, 0, r);
         in.close();
         return bos.toByteArray();
+    }
+
+    // ------------------------------------------------------------------ 按钮动作
+    private void launchBitboo() {
+        try {
+            Intent i = getPackageManager().getLaunchIntentForPackage(TARGET_PKG);
+            if (i == null) {
+                Toast.makeText(this, "找不到 Bitboo", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Throwable t) {
+            Toast.makeText(this, "启动失败: " + t, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** 清空 Bitboo 数据：有 root 用 pm clear，没有就跳系统应用信息页让用户手动清 */
+    private void resetBitboo() {
+        tvStatus.setText("正在重置 Bitboo…");
+        new Thread(() -> {
+            String result = null;
+            try {
+                Process p = Runtime.getRuntime().exec(
+                        new String[]{"su", "-c", "pm clear " + TARGET_PKG});
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                java.io.InputStream in = p.getInputStream();
+                byte[] buf = new byte[512];
+                int r;
+                long end = System.currentTimeMillis() + 5000;
+                while (System.currentTimeMillis() < end && (r = in.read(buf)) > 0) {
+                    bos.write(buf, 0, r);
+                }
+                in.close();
+                p.waitFor(2, TimeUnit.SECONDS);
+                result = new String(bos.toByteArray(), StandardCharsets.UTF_8).trim();
+            } catch (Throwable ignored) {
+            }
+            final String res = result;
+            runOnUiThread(() -> {
+                if (res != null && res.contains("Success")) {
+                    Toast.makeText(this, "Bitboo 数据已清空", Toast.LENGTH_SHORT).show();
+                    tvStatus.setText("Bitboo 已重置，请重新打开登录");
+                } else {
+                    Toast.makeText(this, "无 root 权限，跳转系统应用信息页", Toast.LENGTH_LONG).show();
+                    try {
+                        Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:" + TARGET_PKG));
+                        startActivity(i);
+                    } catch (Throwable t) {
+                        Toast.makeText(this, "跳转失败: " + t, Toast.LENGTH_SHORT).show();
+                    }
+                }
+                load();
+            });
+        }).start();
     }
 
     private int dp(int v) {

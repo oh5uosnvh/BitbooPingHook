@@ -9,7 +9,7 @@
         android:allowBackup="false"
         android:label="BitbooPingHook"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.DeviceDefault">
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
 
         <activity
             android:name=".MainActivity"
