@@ -16,6 +16,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -82,15 +83,12 @@ public class MainActivity extends Activity {
         titleRow.addView(title, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView trash = new TextView(this);
-        trash.setText("\uD83D\uDDD1");
-        trash.setTextSize(20);
-        trash.setTextColor(Color.parseColor("#FFE53935"));
-        trash.setPadding(dp(12), dp(4), dp(4), dp(4));
+        ImageView trash = new ImageView(this);
+        trash.setImageResource(R.drawable.ic_trash_red);
+        trash.setPadding(dp(10), dp(4), dp(2), dp(4));
         trash.setOnClickListener(v -> clearAll());
         titleRow.addView(trash, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
+                dp(40), dp(40)));
 
         root.addView(titleRow);
 
@@ -217,23 +215,29 @@ public class MainActivity extends Activity {
         Toast.makeText(this, "已复制" + what, Toast.LENGTH_SHORT).show();
     }
 
-    /** 顶部红色垃圾桶：清空所有抓到的信息（事件 prefs + 结果文件 + 界面） */
+    /** 顶部红色垃圾桶：清空所有抓到的信息（事件 prefs + hook 的结果文件 + 界面） */
     private void clearAll() {
         try {
             getSharedPreferences(ResultReceiver.PREFS, MODE_PRIVATE).edit().clear().apply();
         } catch (Throwable ignored) {
         }
-        for (String p : RESULT_PATHS) {
-            try {
-                File f = new File(p);
-                if (f.exists()) f.delete();
-            } catch (Throwable ignored) {
-            }
-        }
         nodeArea.setText("");
         plainArea.setText("");
         tvStatus.setText("未挂载");
-        Toast.makeText(this, "已清空", Toast.LENGTH_SHORT).show();
+
+        // hook 的累计结果文件也要删掉（否则下次 ping 又会合并回来）—— 用 root 删
+        new Thread(() -> {
+            StringBuilder cmd = new StringBuilder("rm -f");
+            for (String p : RESULT_PATHS) cmd.append(' ').append(p);
+            cmd.append(" /data/data/com.omer.bitboo/files/bitboo_pinghook.json");
+            try {
+                Process pr = Runtime.getRuntime().exec(
+                        new String[]{"su", "-c", cmd.toString()});
+                pr.waitFor(3, TimeUnit.SECONDS);
+            } catch (Throwable ignored) {
+            }
+            runOnUiThread(() -> Toast.makeText(this, "已清空", Toast.LENGTH_SHORT).show());
+        }).start();
     }
 
     // ------------------------------------------------------------------ 数据

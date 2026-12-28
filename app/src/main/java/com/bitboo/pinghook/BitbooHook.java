@@ -12,6 +12,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -256,16 +258,67 @@ public class BitbooHook implements IXposedHookLoadPackage {
 
         if (captured == 0) return 0;
 
+        // 累计：把之前抓到的节点也带上（按 id/name 去重，新的覆盖旧的）
+        JSONArray merged = mergeWithExisting(nodes);
+
         JSONObject root = new JSONObject();
         root.put("ts", System.currentTimeMillis());
         root.put("package", TARGET_PKG);
-        root.put("count", captured);
-        root.put("nodes", nodes);
+        root.put("count", merged.length());
+        root.put("nodes", merged);
 
         String out = root.toString();
         save(out);
         sendEvent("result", out);
         return captured;
+    }
+
+    private static final String[] RESULT_FILES = {
+            "/sdcard/Download/bitboo_pinghook.json",
+            "/data/data/com.omer.bitboo/files/bitboo_pinghook.json",
+            "/data/local/tmp/bitboo_pinghook.json"
+    };
+
+    /** 读旧结果 + 新结果合并（按 id，其次 name 去重；同 key 用新的覆盖） */
+    private static JSONArray mergeWithExisting(JSONArray fresh) {
+        Map<String, JSONObject> map = new LinkedHashMap<>();
+        for (String p : RESULT_FILES) {
+            try {
+                File f = new File(p);
+                if (!f.canRead() || f.length() == 0) continue;
+                byte[] buf = new byte[(int) f.length()];
+                java.io.FileInputStream in = new java.io.FileInputStream(f);
+                int off = 0, r;
+                while (off < buf.length && (r = in.read(buf, off, buf.length - off)) > 0) off += r;
+                in.close();
+                JSONObject old = new JSONObject(new String(buf, 0, off, "UTF-8"));
+                JSONArray arr = old.optJSONArray("nodes");
+                if (arr == null) continue;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    String k = key(o);
+                    if (!map.containsKey(k)) map.put(k, o);
+                }
+                break;
+            } catch (Throwable t) {
+                dlog("merge read " + p + " failed " + t);
+            }
+        }
+        for (int i = 0; i < fresh.length(); i++) {
+            JSONObject o = fresh.optJSONObject(i);
+            if (o == null) continue;
+            map.put(key(o), o);
+        }
+        JSONArray out = new JSONArray();
+        for (JSONObject o : map.values()) out.put(o);
+        return out;
+    }
+
+    private static String key(JSONObject o) {
+        String id = o.optString("id", "");
+        if (!id.isEmpty()) return "id:" + id;
+        return "name:" + o.optString("name", "");
     }
 
     private static JSONArray tryParseArray(String s) {
