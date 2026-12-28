@@ -191,11 +191,27 @@ public class MainActivity extends Activity {
             if (log != null && !log.isEmpty()) {
                 st.append("\n--- hook 日志 ---\n").append(tail(log, 1200));
             } else {
-                st.append("\n(没有收到任何 hook 事件 → 模块没被 LSPosed 加载进 Bitboo)");
+                st.append("\n(没有收到任何 hook 事件)\n正在尝试 su 读取 hook 日志…");
             }
             tvStatus.setText(st.toString());
             nodeArea.setText("");
             plainArea.setText("");
+            if (log == null || log.isEmpty()) {
+                final String base = st.toString();
+                new Thread(() -> {
+                    String l = readFile("/data/data/com.omer.bitboo/files/bitboo_hook_debug.log");
+                    if (l == null) l = readFile("/sdcard/Download/bitboo_hook_debug.log");
+                    final String fl = l;
+                    runOnUiThread(() -> {
+                        if (fl != null && !fl.isEmpty()) {
+                            tvStatus.setText(base + "\n--- su 读到的 hook 日志 ---\n" + tail(fl, 1200));
+                        } else {
+                            tvStatus.setText(base.replace("正在尝试 su 读取 hook 日志…",
+                                    "(su 也读不到 hook 日志 → 模块没被加载进 Bitboo)"));
+                        }
+                    });
+                }).start();
+            }
             return;
         }
 

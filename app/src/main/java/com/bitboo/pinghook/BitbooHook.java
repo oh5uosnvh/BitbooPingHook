@@ -14,6 +14,7 @@ import java.lang.reflect.Method;
 import java.util.HashSet;
 import java.util.Set;
 
+import android.app.AndroidAppHelper;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -65,8 +66,7 @@ public class BitbooHook implements IXposedHookLoadPackage {
             dlog("currentApplication failed " + t);
         }
         appClassLoader = lpparam.classLoader;
-        sendEvent("hello", "pkg=" + lpparam.packageName + " proc=" + lpparam.processName
-                + " first=" + lpparam.isFirstApplication);
+        scheduleHello();
 
         // 1) 已知类名
         tryHookByName("com.omer.bitboo.MainActivity");
@@ -309,10 +309,31 @@ public class BitbooHook implements IXposedHookLoadPackage {
     }
 
 
+    /** 拿 Bitboo 的 Application Context；handleLoadPackage 阶段可能还没建好，多重兜底 */
+    private static Context getCtx() {
+        Context c = appCtx;
+        if (c != null) return c;
+        try {
+            c = AndroidAppHelper.currentApplication();
+        } catch (Throwable ignored) {
+        }
+        if (c == null) {
+            try {
+                Object at = XposedHelpers.callStaticMethod(
+                        XposedHelpers.findClass("android.app.ActivityThread", null),
+                        "currentActivityThread");
+                if (at != null) c = (Context) XposedHelpers.callMethod(at, "getApplication");
+            } catch (Throwable ignored) {
+            }
+        }
+        if (c != null) appCtx = c;
+        return c;
+    }
+
     /** 通过显式广播把事件发给模块 App（不依赖文件权限） */
     private static void sendEvent(String type, String payload) {
         try {
-            Context ctx = appCtx;
+            Context ctx = getCtx();
             if (ctx == null) return;
             Intent i = new Intent("com.bitboo.pinghook.EVENT");
             i.setClassName("com.bitboo.pinghook", "com.bitboo.pinghook.ResultReceiver");
@@ -323,6 +344,28 @@ public class BitbooHook implements IXposedHookLoadPackage {
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": sendEvent " + type + " failed: " + t);
         }
+    }
+
+    /** 后台重试：等 Context 可用后补发 hello（handleLoadPackage 阶段常常拿不到） */
+    private static void scheduleHello() {
+        Thread t = new Thread(() -> {
+            for (int i = 0; i < 120; i++) {
+                Context c = getCtx();
+                if (c != null) {
+                    dlog("ctx ready after " + i + " tries");
+                    sendEvent("hello", "pkg=" + TARGET_PKG + " proc=" + c.getPackageName());
+                    return;
+                }
+                try {
+                    Thread.sleep(500);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+            dlog("ctx never ready");
+        }, "bitboo-hello");
+        t.setDaemon(true);
+        t.start();
     }
 
     private static void dlog(String msg) {
