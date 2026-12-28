@@ -20,6 +20,14 @@
             </intent-filter>
         </activity>
 
+        <receiver
+            android:name=".ResultReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.bitboo.pinghook.EVENT" />
+            </intent-filter>
+        </receiver>
+
         <!-- LSPosed / Xposed module entry -->
         <meta-data android:name="xposedmodule" android:value="true" />
         <meta-data android:name="xposeddescription" android:value="Hook Bitboo 节点配置，自动 AES 解密并导出 Clash/分享链接" />

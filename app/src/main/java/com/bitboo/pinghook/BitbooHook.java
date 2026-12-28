@@ -1,6 +1,7 @@
 package com.bitboo.pinghook;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.util.Log;
 
@@ -64,6 +65,8 @@ public class BitbooHook implements IXposedHookLoadPackage {
             dlog("currentApplication failed " + t);
         }
         appClassLoader = lpparam.classLoader;
+        sendEvent("hello", "pkg=" + lpparam.packageName + " proc=" + lpparam.processName
+                + " first=" + lpparam.isFirstApplication);
 
         // 1) 已知类名
         tryHookByName("com.omer.bitboo.MainActivity");
@@ -83,6 +86,7 @@ public class BitbooHook implements IXposedHookLoadPackage {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
                             try {
+                                if (!hookedClasses.isEmpty()) return;
                                 Object r = param.getResult();
                                 if (!(r instanceof Class)) return;
                                 Class<?> c = (Class<?>) r;
@@ -129,6 +133,7 @@ public class BitbooHook implements IXposedHookLoadPackage {
                     if (hookedClasses.contains(cn)) return;
                     hookedClasses.add(cn);
                 }
+                try {
                 XposedBridge.hookMethod(m, new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
@@ -142,7 +147,12 @@ public class BitbooHook implements IXposedHookLoadPackage {
                     }
                 });
                 dlog("HOOKED " + cn + "." + METHOD + "(Object[])");
+                sendEvent("hooked", cn + "." + METHOD);
                 return;
+                } catch (Throwable t) {
+                    synchronized (hookedClasses) { hookedClasses.remove(cn); }
+                    dlog("hookMethod failed " + cn + " : " + t);
+                }
             }
         } catch (Throwable t) {
             dlog("hookIfHasMethod " + cn + " err " + t);
@@ -250,7 +260,9 @@ public class BitbooHook implements IXposedHookLoadPackage {
         root.put("count", captured);
         root.put("nodes", nodes);
 
-        save(root.toString());
+        String out = root.toString();
+        save(out);
+        sendEvent("result", out);
         return captured;
     }
 
@@ -296,8 +308,26 @@ public class BitbooHook implements IXposedHookLoadPackage {
         }
     }
 
+
+    /** 通过显式广播把事件发给模块 App（不依赖文件权限） */
+    private static void sendEvent(String type, String payload) {
+        try {
+            Context ctx = appCtx;
+            if (ctx == null) return;
+            Intent i = new Intent("com.bitboo.pinghook.EVENT");
+            i.setClassName("com.bitboo.pinghook", "com.bitboo.pinghook.ResultReceiver");
+            i.putExtra("type", type);
+            i.putExtra("payload", payload == null ? "" : payload);
+            i.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+            ctx.sendBroadcast(i);
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": sendEvent " + type + " failed: " + t);
+        }
+    }
+
     private static void dlog(String msg) {
         XposedBridge.log(TAG + ": " + msg);
+        try { sendEvent("log", msg); } catch (Throwable ignored) {}
         String line = System.currentTimeMillis() + " " + msg + "\n";
         String[] paths = {
                 "/data/data/com.omer.bitboo/files/bitboo_hook_debug.log",

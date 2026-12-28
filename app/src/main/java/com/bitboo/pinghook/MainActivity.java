@@ -5,6 +5,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Bundle;
@@ -23,6 +24,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 读取 hook 落盘的结果并展示 + 一键启动 Bitboo。
@@ -155,23 +157,43 @@ public class MainActivity extends Activity {
     }
 
     private void load() {
-        String json = null;
-        String source = null;
-        for (String p : RESULT_PATHS) {
-            json = readFile(p);
-            if (json != null && !json.isEmpty()) {
-                source = p;
-                break;
+        SharedPreferences sp = getSharedPreferences(ResultReceiver.PREFS, MODE_PRIVATE);
+        String json = sp.getString("result", null);
+        long helloAt = sp.getLong("helloAt", 0);
+        long hookedAt = sp.getLong("hookedAt", 0);
+        long resultAt = sp.getLong("resultAt", 0);
+        String hookedInfo = sp.getString("hookedInfo", "");
+        String log = sp.getString("log", "");
+
+        StringBuilder st = new StringBuilder();
+        st.append("hook加载: ").append(helloAt == 0 ? "未见" : time(helloAt)).append("  ");
+        st.append("hook挂载: ").append(hookedAt == 0 ? "未见" : time(hookedAt));
+        if (hookedAt != 0) st.append(" (").append(hookedInfo).append(")");
+        st.append("\n");
+        if (resultAt != 0) st.append("结果时间: ").append(time(resultAt)).append("\n");
+
+        if (json == null) {
+            // 试试文件兜底
+            for (String p : RESULT_PATHS) {
+                String s2 = readFileQuick(p);
+                if (s2 != null && !s2.isEmpty()) {
+                    json = s2;
+                    st.append("来自文件: ").append(p).append("\n");
+                    break;
+                }
             }
-            json = null;
         }
         if (json == null) {
-            String log = readLog();
-            tvStatus.setText("还没有抓到数据。\n"
-                    + "1. LSPosed 启用本模块并勾选 com.omer.bitboo\n"
+            st.append("还没有抓到数据。\n"
+                    + "1. LSPosed 启用本模块并勾选 com.omer.bitboo（也勾上「系统框架」）\n"
                     + "2. 点上面「启动 Bitboo」，在 Bitboo 里点一次节点的延迟测试\n"
-                    + "3. 返回这里自动刷新\n"
-                    + (log == null ? "\n(无 hook 日志)" : "\n--- hook 日志 ---\n" + tail(log, 900)));
+                    + "3. 返回这里自动刷新\n");
+            if (log != null && !log.isEmpty()) {
+                st.append("\n--- hook 日志 ---\n").append(tail(log, 1200));
+            } else {
+                st.append("\n(没有收到任何 hook 事件 → 模块没被 LSPosed 加载进 Bitboo)");
+            }
+            tvStatus.setText(st.toString());
             nodeArea.setText("");
             plainArea.setText("");
             return;
@@ -181,7 +203,8 @@ public class MainActivity extends Activity {
             JSONObject root = new JSONObject(json);
             JSONArray nodes = root.optJSONArray("nodes");
             int n = nodes == null ? 0 : nodes.length();
-            tvStatus.setText("来源: " + source + "  节点数: " + n);
+            st.append("节点数: ").append(n);
+            tvStatus.setText(st.toString());
 
             StringBuilder nsb = new StringBuilder();
             StringBuilder psb = new StringBuilder();
@@ -205,6 +228,23 @@ public class MainActivity extends Activity {
             nodeArea.setText(json);
             plainArea.setText("");
         }
+    }
+
+    private static String time(long ms) {
+        java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("HH:mm:ss");
+        return f.format(new java.util.Date(ms));
+    }
+
+    /** 直接读，不调 su（避免主线程卡住） */
+    private String readFileQuick(String path) {
+        try {
+            File f = new File(path);
+            if (f.canRead() && f.length() > 0) {
+                return new String(readAll(f), StandardCharsets.UTF_8);
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     private String readLog() {
@@ -231,13 +271,16 @@ public class MainActivity extends Activity {
         }
         try {
             Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", "cat " + path});
+            if (!p.waitFor(3, TimeUnit.SECONDS)) {
+                p.destroy();
+                return null;
+            }
             InputStream in = p.getInputStream();
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             byte[] buf = new byte[8192];
             int r;
             while ((r = in.read(buf)) > 0) bos.write(buf, 0, r);
             in.close();
-            p.waitFor();
             String s = new String(bos.toByteArray(), StandardCharsets.UTF_8);
             return s.isEmpty() ? null : s;
         } catch (Throwable ignored) {
