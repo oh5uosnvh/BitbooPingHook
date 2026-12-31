@@ -19,6 +19,8 @@ public final class NodeConverter {
         public String proto;
         public String share;
         public JSONObject clash;
+        /** bitboo-D / bitboo-R for modified VLESS nodes, empty for ordinary nodes. */
+        public String bitbooMode;
     }
 
     private NodeConverter() {
@@ -34,12 +36,20 @@ public final class NodeConverter {
     private static Addr dialAddr(JSONObject relay) throws Exception {
         Addr a = new Addr();
         a.alpn = new ArrayList<>();
-        String sni = relay.optString("sni", "");
+        String sni = "";
         JSONObject cur = relay;
         // 剥离 relay 层直到 tcp（带 addr）
         JSONObject node = relay;
         int guard = 0;
-        while (!"tcp".equals(node.optString("type", "")) && node.has("inner") && guard++ < 8) {
+        while (true) {
+            String layerSni = node.optString("sni", "");
+            if (sni.isEmpty() && !layerSni.isEmpty()) sni = layerSni;
+            JSONArray layerAlpn = node.optJSONArray("alpn");
+            if (a.alpn.isEmpty() && layerAlpn != null) {
+                for (int i = 0; i < layerAlpn.length(); i++) a.alpn.add(layerAlpn.optString(i));
+            }
+            if ("tcp".equals(node.optString("type", ""))) break;
+            if (!node.has("inner") || guard++ >= 8) break;
             JSONObject inner = node.optJSONObject("inner");
             if (inner == null) break;
             node = inner;
@@ -59,11 +69,6 @@ public final class NodeConverter {
         a.host = addr.substring(0, idx).replace("[", "").replace("]", "").trim();
         a.port = Integer.parseInt(addr.substring(idx + 1).trim());
         a.sni = sni;
-        JSONArray alpn = relay.optJSONArray("alpn");
-        if (alpn == null) alpn = node.optJSONArray("alpn");
-        if (alpn != null) {
-            for (int i = 0; i < alpn.length(); i++) a.alpn.add(alpn.optString(i));
-        }
         return a;
     }
 
@@ -148,7 +153,10 @@ public final class NodeConverter {
     private static Result vless(JSONObject stream, String name) throws Exception {
         String uuid = stream.optString("uuid", "");
         JSONObject relay = stream.optJSONObject("relay");
-        JSONObject xhttp = "xhttp".equals(relay.optString("type", "")) ? relay : new JSONObject();
+        String relayType = relay.optString("type", "");
+        boolean isBitbooD = "xhttp".equals(relayType) && !relay.optString("psk", "").isEmpty();
+        boolean isBitbooR = "bitmux".equals(relayType);
+        JSONObject xhttp = "xhttp".equals(relayType) ? relay : new JSONObject();
         JSONObject tls = xhttp.optJSONObject("inner");
         if (tls == null) tls = relay;
         Addr a = dialAddr(tls);
@@ -157,19 +165,33 @@ public final class NodeConverter {
         String hosthdr = xhttp.optString("host", "");
         String mode = xhttp.optString("mode", "auto");
         String psk = xhttp.optString("psk", "");
+        if (psk.isEmpty()) psk = relay.optString("psk", "");
         String sni = a.sni.isEmpty() ? hosthdr : a.sni;
         String alpnStr = a.alpn.isEmpty() ? "h2" : join(a.alpn, ",");
 
+        // BitBoo nodes must carry the protocol switch in the UUID itself.
+        // Neko checks uuid.contains("#bitboo-"), so encode '#' as %23 inside userinfo.
+        String shareUuid = uuid;
+        String bitbooMode = "";
+        if (isBitbooD) {
+            shareUuid = uuid + "%23bitboo-D";
+            bitbooMode = "D";
+        } else if (isBitbooR) {
+            shareUuid = uuid + "%23bitboo-R";
+            bitbooMode = "R";
+        }
+
         StringBuilder sb = new StringBuilder();
-        sb.append("vless://").append(uuid).append("@").append(a.host).append(":").append(a.port);
+        sb.append("vless://").append(shareUuid).append("@").append(a.host).append(":").append(a.port);
         sb.append("?type=xhttp&security=tls");
         sb.append("&sni=").append(enc(sni));
         sb.append("&alpn=").append(enc(alpnStr));
-        sb.append("&host=").append(enc(hosthdr));
-        sb.append("&path=").append(enc(path));
-        sb.append("&mode=").append(enc(mode));
+        if (!hosthdr.isEmpty()) sb.append("&host=").append(enc(hosthdr));
+        if (!path.isEmpty()) sb.append("&path=").append(enc(path));
+        if (!mode.isEmpty()) sb.append("&mode=").append(enc(mode));
         sb.append("&allowInsecure=1");
         if (!psk.isEmpty()) sb.append("&psk=").append(enc(psk));
+        if (isBitbooR) sb.append("&route=").append(enc("bitboogood"));
         sb.append("#").append(enc(name));
 
         JSONObject c = new JSONObject();
@@ -192,9 +214,10 @@ public final class NodeConverter {
         if (!a.alpn.isEmpty()) c.put("alpn", new JSONArray(a.alpn));
 
         Result r = new Result();
-        r.proto = "vless";
+        r.proto = isBitbooR ? "bitboo-R" : (isBitbooD ? "bitboo-D" : "vless");
         r.share = sb.toString();
         r.clash = c;
+        r.bitbooMode = bitbooMode;
         return r;
     }
 

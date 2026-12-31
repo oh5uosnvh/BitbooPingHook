@@ -245,6 +245,9 @@ public class BitbooHook implements IXposedHookLoadPackage {
                         node.put("proto", r.proto);
                         node.put("share", r.share);
                         node.put("clash", r.clash);
+                        if (r.bitbooMode != null && !r.bitbooMode.isEmpty()) {
+                            node.put("bitboo", r.bitbooMode);
+                        }
                     } else {
                         node.put("error", "unsupported_type");
                     }

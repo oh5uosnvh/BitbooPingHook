@@ -29,20 +29,18 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
  * 界面：
- *   标题
+ *   标题 + [复制] [垃圾桶]
  *   挂载时间 / 节点数
- *   节点区   [复制]
- *   ┌──────────────┐
- *   │ 节点内容      │
- *   └──────────────┘
- *   明文区   [复制]
- *   ┌──────────────┐
- *   │ 明文内容      │
- *   └──────────────┘
+ *   [节点区] [明文区] [D系列] [R系列]   ← 胶囊切换
+ *   ┌──────────────────────────────┐
+ *   │ 当前选中项的内容              │
+ *   └──────────────────────────────┘
  *   [重置Bitboo] [启动Bitboo]
  */
 public class MainActivity extends Activity {
@@ -55,9 +53,18 @@ public class MainActivity extends Activity {
             "/data/local/tmp/bitboo_pinghook.json"
     };
 
+    private static final int TAB_NODES = 0;
+    private static final int TAB_PLAIN = 1;
+    private static final int TAB_D = 2;
+    private static final int TAB_R = 3;
+
+    private static final String[] TAB_LABELS = {"节点区", "明文区", "D系列", "R系列"};
+
     private TextView tvStatus;
-    private TextView nodeArea;
-    private TextView plainArea;
+    private TextView contentArea;
+    private final TextView[] tabs = new TextView[4];
+    private final String[] tabContent = new String[4];
+    private int selectedTab = TAB_NODES;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -70,7 +77,7 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(Color.parseColor("#FF121212"));
         root.setFitsSystemWindows(true);
 
-        // 标题行：左边标题，右边红色垃圾桶（清空全部信息）
+        // 标题行：左边标题，右边复制 + 红色垃圾桶
         LinearLayout titleRow = new LinearLayout(this);
         titleRow.setOrientation(LinearLayout.HORIZONTAL);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -83,12 +90,20 @@ public class MainActivity extends Activity {
         titleRow.addView(title, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
+        TextView copyBtn = new TextView(this);
+        copyBtn.setText("⧉");
+        copyBtn.setTextSize(22);
+        copyBtn.setTextColor(Color.parseColor("#FF9BD0FF"));
+        copyBtn.setGravity(Gravity.CENTER);
+        copyBtn.setPadding(dp(8), 0, dp(8), 0);
+        copyBtn.setOnClickListener(v -> copySelected());
+        titleRow.addView(copyBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
+
         ImageView trash = new ImageView(this);
         trash.setImageResource(R.drawable.ic_trash_red);
         trash.setPadding(dp(10), dp(4), dp(2), dp(4));
         trash.setOnClickListener(v -> clearAll());
-        titleRow.addView(trash, new LinearLayout.LayoutParams(
-                dp(40), dp(40)));
+        titleRow.addView(trash, new LinearLayout.LayoutParams(dp(40), dp(40)));
 
         root.addView(titleRow);
 
@@ -98,15 +113,32 @@ public class MainActivity extends Activity {
         tvStatus.setPadding(0, dp(6), 0, dp(10));
         root.addView(tvStatus);
 
-        // ---- 节点区 ----
-        root.addView(sectionHeader("节点区", () -> copy(nodeArea, "节点区")));
-        nodeArea = makeArea();
-        root.addView(frame(nodeArea), weightParams(1));
+        // ---- 四个胶囊 ----
+        LinearLayout tabRow = new LinearLayout(this);
+        tabRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams tabRowLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(38));
+        tabRowLp.bottomMargin = dp(8);
+        tabRow.setLayoutParams(tabRowLp);
+        for (int i = 0; i < tabs.length; i++) {
+            final int index = i;
+            TextView tab = new TextView(this);
+            tab.setText(TAB_LABELS[i]);
+            tab.setTextSize(13);
+            tab.setGravity(Gravity.CENTER);
+            tab.setSingleLine(true);
+            tab.setOnClickListener(v -> selectTab(index));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+            lp.setMargins(dp(2), 0, dp(2), 0);
+            tabRow.addView(tab, lp);
+            tabs[i] = tab;
+        }
+        root.addView(tabRow);
 
-        // ---- 明文区 ----
-        root.addView(sectionHeader("明文区", () -> copy(plainArea, "明文区")));
-        plainArea = makeArea();
-        root.addView(frame(plainArea), weightParams(1));
+        // ---- 内容框 ----
+        contentArea = makeArea();
+        root.addView(frame(contentArea), weightParams(1));
 
         // ---- 底部按钮 ----
         LinearLayout btns = new LinearLayout(this);
@@ -135,6 +167,7 @@ public class MainActivity extends Activity {
         root.addView(btns);
 
         setContentView(root);
+        selectTab(selectedTab);
     }
 
     @Override
@@ -144,33 +177,23 @@ public class MainActivity extends Activity {
     }
 
     // ------------------------------------------------------------------ UI 构建
-    private View sectionHeader(String label, Runnable onCopy) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(36));
-        lp.topMargin = dp(4);
-        row.setLayoutParams(lp);
-
-        TextView t = new TextView(this);
-        t.setText(label);
-        t.setTextColor(Color.parseColor("#FF9BD0FF"));
-        t.setTextSize(14);
-        row.addView(t, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        Button b = new Button(this);
-        b.setText("复制");
-        b.setAllCaps(false);
-        b.setTextSize(12);
-        b.setTextColor(Color.parseColor("#FF9BD0FF"));
-        b.setBackgroundColor(Color.TRANSPARENT);
-        b.setPadding(dp(10), 0, dp(10), 0);
-        b.setOnClickListener(v -> onCopy.run());
-        row.addView(b, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)));
-        return row;
+    private void selectTab(int index) {
+        selectedTab = index;
+        for (int i = 0; i < tabs.length; i++) {
+            TextView tab = tabs[i];
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(dp(19));
+            if (i == index) {
+                bg.setColor(Color.parseColor("#FF2E7DD1"));
+                tab.setTextColor(Color.WHITE);
+            } else {
+                bg.setColor(Color.parseColor("#FF1B1B1B"));
+                bg.setStroke(dp(1), Color.parseColor("#FF555555"));
+                tab.setTextColor(Color.parseColor("#FF9BD0FF"));
+            }
+            tab.setBackground(bg);
+        }
+        contentArea.setText(tabContent[index] == null ? "" : tabContent[index]);
     }
 
     private TextView makeArea() {
@@ -208,11 +231,11 @@ public class MainActivity extends Activity {
         return lp;
     }
 
-    private void copy(TextView tv, String what) {
-        String text = tv == null ? "" : tv.getText().toString();
+    private void copySelected() {
+        String text = tabContent[selectedTab] == null ? "" : tabContent[selectedTab];
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("bitboo", text));
-        Toast.makeText(this, "已复制" + what, Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "已复制" + TAB_LABELS[selectedTab], Toast.LENGTH_SHORT).show();
     }
 
     /** 顶部红色垃圾桶：清空所有抓到的信息（事件 prefs + hook 的结果文件 + 界面） */
@@ -221,8 +244,8 @@ public class MainActivity extends Activity {
             getSharedPreferences(ResultReceiver.PREFS, MODE_PRIVATE).edit().clear().apply();
         } catch (Throwable ignored) {
         }
-        nodeArea.setText("");
-        plainArea.setText("");
+        for (int i = 0; i < tabContent.length; i++) tabContent[i] = "";
+        contentArea.setText("");
         tvStatus.setText("未挂载");
 
         // hook 的累计结果文件也要删掉（否则下次 ping 又会合并回来）—— 用 root 删
@@ -273,33 +296,105 @@ public class MainActivity extends Activity {
         }
 
         if (json == null) {
-            nodeArea.setText("");
-            plainArea.setText("");
+            for (int i = 0; i < tabContent.length; i++) tabContent[i] = "";
+            contentArea.setText("");
             return;
         }
         try {
             JSONArray nodes = new JSONObject(json).optJSONArray("nodes");
             StringBuilder nsb = new StringBuilder();
             StringBuilder psb = new StringBuilder();
-            for (int i = 0; i < nodes.length(); i++) {
-                JSONObject o = nodes.getJSONObject(i);
-                nsb.append(o.optString("name")).append(" [")
-                        .append(o.optString("proto", "?")).append("]\n");
-                String share = o.optString("share", "");
-                if (!share.isEmpty()) nsb.append(share).append("\n");
-                String err = o.optString("error", "");
-                if (!err.isEmpty()) nsb.append("  error: ").append(err).append("\n");
-                nsb.append("\n");
+            List<String> dLinks = new ArrayList<>();
+            List<String> rLinks = new ArrayList<>();
+            if (nodes != null) {
+                for (int i = 0; i < nodes.length(); i++) {
+                    JSONObject o = nodes.getJSONObject(i);
+                    String name = o.optString("name");
+                    String mode = bitbooModeOf(o);
+                    String share = o.optString("share", "");
+                    String normalized = normalizeShare(share, mode);
 
-                psb.append(o.optString("name")).append("\n")
-                        .append(o.optString("plain", "")).append("\n\n");
+                    nsb.append(name).append(" [")
+                            .append(o.optString("proto", "?")).append("]\n");
+                    if (!normalized.isEmpty()) nsb.append(normalized).append("\n");
+                    String err = o.optString("error", "");
+                    if (!err.isEmpty()) nsb.append("  error: ").append(err).append("\n");
+                    nsb.append("\n");
+
+                    psb.append(name).append("\n")
+                            .append(o.optString("plain", "")).append("\n\n");
+
+                    if ("D".equals(mode) && !normalized.isEmpty()) dLinks.add(normalized);
+                    if ("R".equals(mode) && !normalized.isEmpty()) rLinks.add(normalized);
+                }
             }
-            nodeArea.setText(nsb.toString().trim());
-            plainArea.setText(psb.toString().trim());
+            tabContent[TAB_NODES] = nsb.toString().trim();
+            tabContent[TAB_PLAIN] = psb.toString().trim();
+            tabContent[TAB_D] = joinLines(dLinks);
+            tabContent[TAB_R] = joinLines(rLinks);
+            contentArea.setText(tabContent[selectedTab] == null ? "" : tabContent[selectedTab]);
         } catch (Throwable t) {
-            nodeArea.setText(json);
-            plainArea.setText("");
+            tabContent[TAB_NODES] = json;
+            tabContent[TAB_PLAIN] = "";
+            tabContent[TAB_D] = "";
+            tabContent[TAB_R] = "";
+            contentArea.setText(json);
         }
+    }
+
+    /** Determine bitboo-D / bitboo-R from the stored node JSON, with link fallback. */
+    private static String bitbooModeOf(JSONObject o) {
+        String bitboo = o.optString("bitboo", "");
+        if ("D".equalsIgnoreCase(bitboo)) return "D";
+        if ("R".equalsIgnoreCase(bitboo)) return "R";
+        String proto = o.optString("proto", "");
+        if ("bitboo-D".equalsIgnoreCase(proto)) return "D";
+        if ("bitboo-R".equalsIgnoreCase(proto)) return "R";
+        String plain = o.optString("plain", "");
+        try {
+            JSONObject root = new JSONObject(plain);
+            JSONObject stream = root.optJSONObject("stream");
+            if (stream == null) stream = root;
+            JSONObject relay = stream.optJSONObject("relay");
+            if (relay != null) {
+                String rt = relay.optString("type", "");
+                if ("bitmux".equals(rt)) return "R";
+                if ("xhttp".equals(rt) && !relay.optString("psk", "").isEmpty()) return "D";
+            }
+        } catch (Throwable ignored) {
+        }
+        String share = o.optString("share", "");
+        String lower = share.toLowerCase();
+        if (lower.contains("bitboo-r")) return "R";
+        if (lower.contains("bitboo-d")) return "D";
+        return "";
+    }
+
+    /** Ensure the share link carries %23bitboo-D / %23bitboo-R in the UUID. */
+    private static String normalizeShare(String share, String mode) {
+        if (share == null || share.isEmpty()) return "";
+        if (!"D".equals(mode) && !"R".equals(mode)) return share;
+        String token = "D".equals(mode) ? "%23bitboo-D" : "%23bitboo-R";
+        int scheme = share.indexOf("://");
+        int at = scheme < 0 ? -1 : share.indexOf('@', scheme + 3);
+        if (at < 0) return share;
+        String head = share.substring(0, at);
+        String tail = share.substring(at);
+        // Remove any switch accidentally appended to the name fragment or already in userinfo.
+        tail = tail.replace("%23bitboo-D", "").replace("%23bitboo-R", "")
+                .replace("#bitboo-D", "").replace("#bitboo-R", "")
+                .replace("%23bitboo-d", "").replace("%23bitboo-r", "");
+        if (!head.toLowerCase().contains("bitboo-")) head = head + token;
+        return head + tail;
+    }
+
+    private static String joinLines(List<String> lines) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < lines.size(); i++) {
+            if (i > 0) sb.append('\n');
+            sb.append(lines.get(i));
+        }
+        return sb.toString();
     }
 
     private static String time(long ms) {
