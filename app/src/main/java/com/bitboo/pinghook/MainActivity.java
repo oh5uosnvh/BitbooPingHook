@@ -90,12 +90,9 @@ public class MainActivity extends Activity {
         titleRow.addView(title, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView copyBtn = new TextView(this);
-        copyBtn.setText("⧉");
-        copyBtn.setTextSize(22);
-        copyBtn.setTextColor(Color.parseColor("#FF9BD0FF"));
-        copyBtn.setGravity(Gravity.CENTER);
-        copyBtn.setPadding(dp(8), 0, dp(8), 0);
+        ImageView copyBtn = new ImageView(this);
+        copyBtn.setImageResource(R.drawable.ic_copy_blue);
+        copyBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
         copyBtn.setOnClickListener(v -> copySelected());
         titleRow.addView(copyBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
 

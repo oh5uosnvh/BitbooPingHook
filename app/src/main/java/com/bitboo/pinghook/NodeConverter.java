@@ -161,9 +161,9 @@ public final class NodeConverter {
         if (tls == null) tls = relay;
         Addr a = dialAddr(tls);
 
-        String path = xhttp.optString("path", "/");
-        String hosthdr = xhttp.optString("host", "");
-        String mode = xhttp.optString("mode", "auto");
+        String path = isBitbooR ? "" : xhttp.optString("path", "/");
+        String hosthdr = isBitbooR ? "" : xhttp.optString("host", "");
+        String mode = isBitbooR ? "" : xhttp.optString("mode", "auto");
         String psk = xhttp.optString("psk", "");
         if (psk.isEmpty()) psk = relay.optString("psk", "");
         String sni = a.sni.isEmpty() ? hosthdr : a.sni;
